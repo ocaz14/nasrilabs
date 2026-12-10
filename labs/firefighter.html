@@ -30,7 +30,7 @@
   <div class="pill" title="Api"><span>🔥</span><div id="fire"><div id="fireFill"></div></div></div>
  </div>
  <div style="display:flex;gap:7px">
-  <button id="sound" aria-label="Suara">🔊</button>
+  <button id="sound" aria-label="Aktifkan suara" title="Aktifkan/nonaktifkan suara">🔇</button>
   <button id="fullscreen" aria-label="Fullscreen">⛶</button>
  </div>
 </div>
@@ -40,7 +40,7 @@
 (()=>{
 const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
 const levelEl=document.getElementById('level'),waterFill=document.getElementById('waterFill'),fireFill=document.getElementById('fireFill'),hint=document.getElementById('hint'),toast=document.getElementById('toast');
-let vw=innerWidth,vh=innerHeight,dpr=1,scale=1,ox=0,oy=0,last=0,level=0,water=100,fire=1,completed=false,transitioning=false,soundOn=true,audio=null;
+let vw=innerWidth,vh=innerHeight,dpr=1,scale=1,ox=0,oy=0,last=0,level=0,water=100,fire=1,completed=false,transitioning=false,soundOn=false,audio=null,soundNodes=null;
 const maps=[
  {fire:[700,112],start:0,nodes:[[75,440],[75,300],[220,300],[220,125],[390,125],[390,300],[550,300],[550,112],[700,112],[220,440],[390,440],[550,440],[75,125],[390,220],[700,300]],edges:[[0,1],[1,2],[2,3],[3,4],[4,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,6],[1,12],[12,3],[4,13],[13,5],[8,14],[14,6]],buildings:[[22,55,105,90],[275,45,90,65],[455,45,100,75],[635,220,120,75],[280,375,95,80],[100,350,65,65]]},
  {fire:[690,410],start:12,nodes:[[75,105],[240,105],[240,250],[430,250],[430,410],[690,410],[75,410],[240,410],[600,105],[690,250],[430,105],[600,250],[75,250],[330,330],[570,410]],edges:[[0,1],[1,2],[2,3],[3,4],[4,5],[0,12],[12,6],[6,7],[7,4],[0,10],[10,8],[8,9],[9,5],[8,11],[11,3],[13,7],[13,3],[14,5]],buildings:[[20,190,110,90],[285,35,95,85],[475,35,95,90],[610,300,120,75],[100,35,65,55]]},
@@ -135,6 +135,7 @@ function startMap(){
 function nextMap(){level=(level+1)%maps.length;startMap();}
 function tick(t){let dt=Math.min((t-last)/1000,.04);last=t;
  if(!completed){move(dt);let f=map().fire,dist=Math.hypot(car.x-f[0],car.y-f[1]);if(dist<=135&&fire>0&&water>0){fire=Math.max(0,fire-dt*.19);water=Math.max(0,water-dt*3.3);if(fire===0){completed=true;toast.textContent='🏆';toast.style.opacity=1;setTimeout(()=>{if(completed)nextMap();},1600);}}}
+ updateAudio();
  updateHud();draw();requestAnimationFrame(tick);}
 let draggingTruck=false,lastDragPoint=null;
 function roadProjection(x,y){
@@ -179,8 +180,63 @@ canvas.addEventListener('pointermove',e=>{
 function releaseTruck(){draggingTruck=false;lastDragPoint=null;}
 canvas.addEventListener('pointerup',releaseTruck);
 canvas.addEventListener('pointercancel',releaseTruck);
-document.getElementById('fullscreen').addEventListener('click',async()=>{try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();else await document.exitFullscreen();}catch(e){}});
-document.getElementById('sound').addEventListener('click',e=>{soundOn=!soundOn;e.currentTarget.textContent=soundOn?'🔊':'🔇';});
+async function enterFullscreenLandscape(){
+ try{
+   if(!document.fullscreenElement){
+     await document.documentElement.requestFullscreen();
+     // Orientation locking is supported on most mobile browsers only after
+     // entering fullscreen, and must be triggered by this user gesture.
+     if(screen.orientation&&screen.orientation.lock){
+       try{await screen.orientation.lock('landscape');}catch(err){}
+     }
+   }else{
+     if(screen.orientation&&screen.orientation.unlock)screen.orientation.unlock();
+     await document.exitFullscreen();
+   }
+ }catch(err){
+   // Fullscreen can be restricted by browser/platform policy.
+   hint.textContent='Gunakan menu browser untuk fullscreen';
+   setTimeout(()=>hint.textContent='👆 Ketuk jalan untuk mengarahkan mobil',2500);
+ }
+}
+document.getElementById('fullscreen').addEventListener('click',enterFullscreenLandscape);
+document.addEventListener('fullscreenchange',()=>{
+ resize();
+ if(document.fullscreenElement&&screen.orientation&&screen.orientation.lock){
+   screen.orientation.lock('landscape').catch(()=>{});
+ }
+});
+function createAudio(){
+ if(audio)return;
+ const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+ audio=new AC();
+ const makeNoise=(filterType,frequency)=>{
+   const buffer=audio.createBuffer(1,audio.sampleRate*2,audio.sampleRate);
+   const data=buffer.getChannelData(0);
+   for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1;
+   const source=audio.createBufferSource();source.buffer=buffer;source.loop=true;
+   const filter=audio.createBiquadFilter();filter.type=filterType;filter.frequency.value=frequency;
+   const gain=audio.createGain();gain.gain.value=0;
+   source.connect(filter);filter.connect(gain);gain.connect(audio.destination);source.start();
+   return gain;
+ };
+ soundNodes={fire:makeNoise('lowpass',850),water:makeNoise('bandpass',1700)};
+}
+function updateAudio(){
+ if(!audio||!soundNodes)return;
+ const f=map().fire,dist=Math.hypot(car.x-f[0],car.y-f[1]);
+ const inRange=dist<=135&&fire>0&&water>0&&!completed;
+ const now=audio.currentTime;
+ soundNodes.fire.gain.setTargetAtTime(soundOn?fire*.055:0,now,.12);
+ soundNodes.water.gain.setTargetAtTime(soundOn&&inRange?.10:0,now,.08);
+}
+document.getElementById('sound').addEventListener('click',async e=>{
+ soundOn=!soundOn;
+ e.currentTarget.textContent=soundOn?'🔊':'🔇';
+ e.currentTarget.setAttribute('aria-label',soundOn?'Matikan suara':'Aktifkan suara');
+ if(soundOn){createAudio();if(audio&&audio.state==='suspended')await audio.resume();}
+ updateAudio();
+});
 startMap();requestAnimationFrame(tick);
 })();
 </script>
